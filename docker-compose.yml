@@ -1,0 +1,102 @@
+version: "3.9"
+
+services:
+
+  nginx:
+    image: nginx:alpine
+    container_name: nginx-gateway
+    ports:
+      - "80:80"
+    volumes:
+      - ./nginx/default.conf:/etc/nginx/conf.d/default.conf
+    depends_on:
+      - tutor-ui
+      - tutor-bff
+      - piper
+    networks:
+      - app-network
+
+  redis:
+    image: redis:alpine
+    container_name: redis
+    command: redis-server --requirepass some_password --appendonly yes
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    restart: unless-stopped
+    networks:
+      - app-network
+
+  ollama:
+    image: ollama/ollama:latest
+    container_name: ollama
+    volumes:
+      - ollama_data:/root/.ollama
+    restart: unless-stopped
+    networks:
+      - app-network
+
+  ollama-init:
+    image: ollama/ollama:latest
+    container_name: ollama-init
+    environment:
+      - OLLAMA_HOST=ollama:11434
+      # add ollama models you want to pull (eg: llama3.2:1b,mistral), don't forget to add in tutor-bff using the same way
+      - OLLAMA_MODELS=llama3.2:1b
+    volumes:
+      - ./ollama/ollama-init.sh:/tmp/ollama-init.sh
+    entrypoint: ["/bin/sh", "/tmp/ollama-init.sh"]
+    depends_on:
+      - ollama
+    networks:
+      - app-network
+    restart: "no"
+
+  tutor-bff:
+    build:
+      context: ./tutor-bff
+    container_name: tutor-bff
+    environment:
+      - SPRING_PROFILES_ACTIVE=containerized
+    depends_on:
+      redis:
+        condition: service_started
+      ollama-init:
+        condition: service_completed_successfully
+    networks:
+      - app-network
+
+  piper:
+    build:
+      context: ./piper/piper-tts-server
+    container_name: piper-tts
+    environment:
+      # download required model (you can find at https://rhasspy.github.io/piper-samples/#en_US-voice-medium/), put it in /piper/data, after that set it to env variable
+      - MODEL_NAME=en_US-amy-medium.onnx
+    volumes:
+      - ./piper/data:/data
+    restart: unless-stopped
+    networks:
+      - app-network
+  
+  tutor-ui:
+    build:
+      context: ./tutor-ui
+    container_name: tutor-ui
+    restart: unless-stopped
+    depends_on:
+      tutor-bff:
+        condition: service_started
+      piper:
+        condition: service_started
+    networks:
+      - app-network
+
+volumes:
+  redis_data:
+  ollama_data:
+
+networks:
+  app-network:
+    driver: bridge
